@@ -22,6 +22,7 @@ h2{font-size:1.1rem;margin:0 0 10px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}label{font-size:.85rem;color:var(--soft)}label input,label textarea{width:100%;color:var(--ink);background:var(--bg)}.wide{grid-column:1/-1}
 svg{width:100%;display:block}
 .row{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;border:0;border-top:1px solid var(--line);border-radius:0;background:none;padding:10px 0}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 </style></head><body><main>
 <nav id="who" aria-label="Profile"></nav>
 <p id="phbox"><label>Current phase <select id="ph" disabled style="font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px"><option value="" disabled>Not set</option><option>Cutting</option><option>Bulking</option><option>Maintenance</option><option>Deload</option></select></label> <span id="phmsg" role="status"></span></p>
@@ -36,15 +37,28 @@ svg{width:100%;display:block}
 <button id="save" class="wide" disabled>Save day</button></div><p id="msg" role="status"></p></section>
 <section><h2>Weight trend</h2><nav id="range"></nav><p id="chg"></p><svg id="chart" viewBox="0 0 600 240" role="img" aria-label="Weight over time"></svg><p id="verdict"></p><p>Dots are daily weigh-ins. The line is the 7-day average.</p></section>
 <section><h2>History</h2><p>Tap a day to edit it. Sunday arrows show the change in your weekly average (kg).</p><div id="list"></div><button id="more">Show more</button></section>
+<section><h2>Backup &amp; Restore</h2><p>Data is stored locally in this browser. Export a JSON file to back up or transfer your history, or import an existing JSON or CSV file.</p><div class="actions"><button id="exportBtn" type="button">Export JSON</button><button id="importBtn" type="button">Import JSON / CSV</button><input id="importFile" type="file" accept=".json,.csv,application/json,text/csv" hidden></div><p id="ioMsg" role="status"></p></section>
 </main><script>
+const STORAGE_KEY='weighin_docs_v1';
 const P={austin:['Austin','Cal'],eddie:['Eddie','kJ'],valerie:['Valerie','kJ'],leslie:['Leslie','kJ'],rachel:['Rachel','kJ'],lucas:['Lucas','Cal'],tumeken:['Tumeken'],jasper:['Jasper']};
 const $=id=>document.getElementById(id),F=['w','i','s','h','n'];
-let who='austin',range=90,shown=14,docs={},db=null,ready=false;
+let who='austin',range=90,shown=14,docs={},ready=false;
 try{const x=localStorage.getItem('who');if(P[x])who=x}catch(e){}
 const local=d=>new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
 const t=k=>Date.parse(k)/864e5;
 const nice=k=>new Date(k+'T00:00').toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
-const days=()=>Object.assign({},...Object.values(docs).filter(d=>d.p===who).map(d=>d.days));
+const days=()=>Object.assign({},...Object.values(docs).filter(d=>d&&d.p===who&&d.days).map(d=>d.days));
+function saveStore(){
+ try{localStorage.setItem(STORAGE_KEY,JSON.stringify(docs));return true}
+ catch(e){return false}
+}
+function loadStore(){
+ try{
+  const raw=localStorage.getItem(STORAGE_KEY);
+  docs=raw?JSON.parse(raw):{};
+  if(!docs||typeof docs!=='object'||Array.isArray(docs))docs={};
+ }catch(e){docs={}}
+}
 function avg(d,key,end,n=7){const v=Object.keys(d).filter(k=>t(k)>end-n&&t(k)<=end&&d[k][key]!=null).map(k=>+d[k][key]);return v.length?v.reduce((a,b)=>a+b)/v.length:null}
 function buttons(el,items,cur,pick){el.replaceChildren(...items.map(([v,l])=>{const b=document.createElement('button');b.textContent=l;b.setAttribute('aria-pressed',v===cur);b.onclick=()=>pick(v);return b}))}
 function fill(){const e=days()[$('date').value]||{};F.forEach(f=>$(f).value=e[f]??'')}
@@ -106,29 +120,120 @@ function celebrate(k){
   document.body.append(c);
   c.animate([{transform:'none'},{transform:`translate(${Math.random()*160-80}px,105vh) rotate(${Math.random()*900-450}deg)`}],{duration:1600+Math.random()*1400,delay:Math.random()*300,easing:'ease-in',fill:'forwards'}).onfinish=()=>c.remove()}
 }
+function mergeEntry(profile,dateStr,entry){
+ if(!P[profile]||!/^\d{4}-\d{2}-\d{2}$/.test(dateStr))return false;
+ const id=profile+'_'+dateStr.slice(0,7);
+ if(!docs[id])docs[id]={p:profile,days:{}};
+ if(!docs[id].days)docs[id].days={};
+ const clean={...(docs[id].days[dateStr]||{})};
+ ['w','i','s','h'].forEach(k=>{
+  if(entry[k]!==undefined&&entry[k]!==null&&entry[k]!==''){
+   const num=+entry[k];
+   if(!Number.isNaN(num))clean[k]=num;
+  }
+ });
+ if(entry.n!==undefined&&entry.n!==null&&String(entry.n).trim()!=='')clean.n=String(entry.n).trim();
+ if(['Cutting','Bulking','Maintenance','Deload'].includes(entry.ph))clean.ph=entry.ph;
+ if(Object.keys(clean).length){docs[id].days[dateStr]=clean;return true}
+ return false;
+}
+function parseCsvLine(line){
+ const out=[];let cur='',q=false;
+ for(let i=0;i<line.length;i++){
+  const c=line[i];
+  if(q){if(c==='"'&&line[i+1]==='"'){cur+='"';i++}else if(c==='"')q=false;else cur+=c}
+  else{if(c==='"')q=true;else if(c===','){out.push(cur.trim());cur=''}else cur+=c}
+ }
+ out.push(cur.trim());return out;
+}
+function importPayload(text){
+ let count=0;
+ const trimmed=text.trim();
+ if(!trimmed)throw new Error('File is empty.');
+ if(trimmed.startsWith('{')||trimmed.startsWith('[')){
+  const parsed=JSON.parse(trimmed);
+  if(Array.isArray(parsed)){
+   parsed.forEach(row=>{
+    const prof=(row.profile||row.p||who).toLowerCase();
+    const dt=row.date||row.k||row.day;
+    if(mergeEntry(prof,dt,{w:row.w??row.weight,i:row.i??row.intake,s:row.s??row.sleep,h:row.h??row.hunger,n:row.n??row.comment??row.note,ph:row.ph??row.phase}))count++;
+   });
+  }else if(parsed&&typeof parsed==='object'){
+   Object.entries(parsed).forEach(([key,val])=>{
+    if(val&&typeof val==='object'&&val.days&&typeof val.days==='object'){
+     const prof=(val.p||key.split('_')[0]||who).toLowerCase();
+     Object.entries(val.days).forEach(([dt,entry])=>{if(mergeEntry(prof,dt,entry))count++});
+    }else if(/^\d{4}-\d{2}-\d{2}$/.test(key)&&val&&typeof val==='object'){
+     if(mergeEntry(who,key,val))count++;
+    }
+   });
+  }
+ }else{
+  const lines=trimmed.split(/\r?\n/).filter(Boolean);
+  if(lines.length<2)throw new Error('CSV needs a header row and at least one data row.');
+  const headers=parseCsvLine(lines[0]).map(h=>h.toLowerCase());
+  const idx=names=>headers.findIndex(h=>names.includes(h));
+  const iDate=idx(['date','day']),iProf=idx(['profile','p','user','who']),iW=idx(['w','weight','weight (kg)']),iI=idx(['i','intake','kj','cal','calories']),iS=idx(['s','sleep','sleep score']),iH=idx(['h','hunger']),iN=idx(['n','comment','note','notes']),iPh=idx(['ph','phase']);
+  if(iDate===-1)throw new Error('CSV must include a "date" column (YYYY-MM-DD).');
+  for(let r=1;r<lines.length;r++){
+   const cols=parseCsvLine(lines[r]);
+   const prof=(iProf>-1&&cols[iProf]?cols[iProf]:who).toLowerCase();
+   const dt=cols[iDate];
+   if(mergeEntry(prof,dt,{w:iW>-1?cols[iW]:undefined,i:iI>-1?cols[iI]:undefined,s:iS>-1?cols[iS]:undefined,h:iH>-1?cols[iH]:undefined,n:iN>-1?cols[iN]:undefined,ph:iPh>-1?cols[iPh]:undefined}))count++;
+  }
+ }
+ return count;
+}
 $('more').onclick=()=>{shown+=30;render()};
-$('ph').onchange=async()=>{
+$('ph').onchange=()=>{
  const v=$('ph').value,p=who,k=local(new Date()),id=p+'_'+k.slice(0,7),all={...(docs[id]?.days||{})};
- all[k]={...all[k],ph:v};$('ph').disabled=true;
- try{await db.doc('logs/'+id).set({p,days:all});docs[id]={p,days:all};$('msg').textContent='';render();alertPh(`${P[p][0]} is now on ${v}.`)}
- catch(err){render();alertPh('Phase not saved. Check your connection and edit access.')}
+ all[k]={...all[k],ph:v};
+ docs[id]={p,days:all};
+ if(saveStore()){$('msg').textContent='';render();alertPh(`${P[p][0]} is now on ${v}.`)}
+ else{render();alertPh('Phase not saved. Browser storage may be full or blocked.')}
 };
 function alertPh(text){$('phmsg').textContent=text}
 $('date').value=local(new Date());$('date').onchange=fill;
-$('save').onclick=async()=>{
+$('save').onclick=()=>{
  const k=$('date').value;if(!k)return $('msg').textContent='Choose a date first.';
  const id=who+'_'+k.slice(0,7),all={...(docs[id]?.days||{})},e={...all[k]};
  F.forEach(f=>{const v=$(f).value.trim();if(v==='')delete e[f];else e[f]=f==='n'?v:+v});
  if(Object.keys(e).length)all[k]=e;else delete all[k];
+ if(Object.keys(all).length)docs[id]={p:who,days:all};else delete docs[id];
  $('save').disabled=true;
- try{await db.doc('logs/'+id).set({p:who,days:all});docs[id]={p:who,days:all};$('msg').textContent=`Saved ${nice(k)} for ${P[who][0]}.`;render();celebrate(k)}
- catch(err){$('msg').textContent='Not saved. Check your connection and that you have edit access, then try again.'}
- $('save').disabled=false};
+ if(saveStore()){$('msg').textContent=`Saved ${nice(k)} for ${P[who][0]}.`;render();celebrate(k)}
+ else{$('msg').textContent='Not saved. Browser storage may be full or blocked.'}
+ $('save').disabled=false;
+};
+$('exportBtn').onclick=()=>{
+ const blob=new Blob([JSON.stringify(docs,null,2)],{type:'application/json'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;
+ a.download=`weigh-in-backup-${local(new Date())}.json`;
+ document.body.append(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+ $('ioMsg').textContent='Exported JSON backup.';
+};
+$('importBtn').onclick=()=>$('importFile').click();
+$('importFile').onchange=async e=>{
+ const file=e.target.files?.[0];
+ if(!file)return;
+ try{
+  const text=await file.text();
+  const count=importPayload(text);
+  if(!saveStore())throw new Error('Could not write to browser storage.');
+  render();fill();
+  $('ioMsg').textContent=`Imported ${count} entr${count===1?'y':'ies'}.`;
+ }catch(err){
+  $('ioMsg').textContent='Import failed: '+(err.message||'Invalid file format.');
+ }finally{
+  e.target.value='';
+ }
+};
+loadStore();
+ready=true;
+$('save').disabled=false;
 render();
-(async()=>{
- db=await window.claude?.use('db');
- const fail=()=>$('trend').textContent='Could not load history. Open this page from its claude.ai link while signed in.';
- if(!db)return fail();
- db.collection('logs').onSnapshot(q=>{if(q.metadata.fromCache)return;docs=Object.fromEntries(q.docs.map(x=>[x.id,x.data()]));const first=!ready;ready=true;$('save').disabled=false;render();if(first)fill()},fail);
-})();
+fill();
 </script></body></html>
