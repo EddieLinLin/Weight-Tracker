@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Weigh-in</title>
+<meta name="claude:search" content="A weight and health tracker. Pick a profile, log weight, food intake, sleep and hunger, then see seven-day averages, a trend chart and past entries.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#e9f2ef;--card:#fff;--ink:#10342f;--soft:#56716c;--line:#c5d9d4;--acc:#0d7a68;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0c1d1a;--card:#142b27;--ink:#e4f3ef;--soft:#94b3ac;--line:#2a4a44;--acc:#4fd1b8;--on:#06201b;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0c1d1a;--card:#142b27;--ink:#e4f3ef;--soft:#94b3ac;--line:#2a4a44;--acc:#4fd1b8;--on:#06201b;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Bricolage Grotesque",system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+nav{display:flex;flex-wrap:wrap;gap:6px}
+button,input,textarea{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 12px}
+button{cursor:pointer}button[aria-pressed=true],#save{background:var(--acc);color:var(--on);border-color:var(--acc)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.big{font-size:4.5rem;font-weight:800;line-height:1;margin:20px 0 4px}.big small{font-size:1.2rem;font-weight:500}
+p{margin:4px 0;color:var(--soft)}
+section{background:var(--card);border-radius:16px;padding:16px;margin-top:16px}
+h2{font-size:1.1rem;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}label{font-size:.85rem;color:var(--soft)}label input,label textarea{width:100%;color:var(--ink);background:var(--bg)}.wide{grid-column:1/-1}
+svg{width:100%;display:block}
+.row{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;border:0;border-top:1px solid var(--line);border-radius:0;background:none;padding:10px 0}
+</style></head><body><main>
+<nav id="who" aria-label="Profile"></nav>
+<p id="phbox"><label>Current phase <select id="ph" disabled style="font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px"><option value="" disabled>Not set</option><option>Cutting</option><option>Bulking</option><option>Maintenance</option><option>Deload</option></select></label> <span id="phmsg" role="status"></span></p>
+<div class="big" id="avg">–</div><p id="warn" role="alert" style="color:var(--ink);font-weight:800;border-left:5px solid #d93a3a;padding-left:10px" hidden></p><p id="trend">Loading your history…</p><p id="extra"></p>
+<section><h2>Log a day</h2><div class="grid">
+<label class="wide">Date<input type="date" id="date"></label>
+<label>Weight (kg)<input id="w" type="number" step="0.1" inputmode="decimal"></label>
+<label><span id="il">Intake</span><input id="i" type="number" inputmode="numeric"></label>
+<label>Sleep score<input id="s" type="number" inputmode="numeric"></label>
+<label>Hunger (1–10)<input id="h" type="number" min="1" max="10" inputmode="numeric"></label>
+<label class="wide">Comment<textarea id="n" rows="2"></textarea></label>
+<button id="save" class="wide" disabled>Save day</button></div><p id="msg" role="status"></p></section>
+<section><h2>Weight trend</h2><nav id="range"></nav><p id="chg"></p><svg id="chart" viewBox="0 0 600 240" role="img" aria-label="Weight over time"></svg><p id="verdict"></p><p>Dots are daily weigh-ins. The line is the 7-day average.</p></section>
+<section><h2>History</h2><p>Tap a day to edit it. Sunday arrows show the change in your weekly average (kg).</p><div id="list"></div><button id="more">Show more</button></section>
+</main><script>
+const P={austin:['Austin','Cal'],eddie:['Eddie','kJ'],valerie:['Valerie','kJ'],leslie:['Leslie','kJ'],rachel:['Rachel','kJ'],lucas:['Lucas','Cal'],tumeken:['Tumeken'],jasper:['Jasper']};
+const $=id=>document.getElementById(id),F=['w','i','s','h','n'];
+let who='austin',range=90,shown=14,docs={},db=null,ready=false;
+try{const x=localStorage.getItem('who');if(P[x])who=x}catch(e){}
+const local=d=>new Date(d.getTime()-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const t=k=>Date.parse(k)/864e5;
+const nice=k=>new Date(k+'T00:00').toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
+const days=()=>Object.assign({},...Object.values(docs).filter(d=>d.p===who).map(d=>d.days));
+function avg(d,key,end,n=7){const v=Object.keys(d).filter(k=>t(k)>end-n&&t(k)<=end&&d[k][key]!=null).map(k=>+d[k][key]);return v.length?v.reduce((a,b)=>a+b)/v.length:null}
+function buttons(el,items,cur,pick){el.replaceChildren(...items.map(([v,l])=>{const b=document.createElement('button');b.textContent=l;b.setAttribute('aria-pressed',v===cur);b.onclick=()=>pick(v);return b}))}
+function fill(){const e=days()[$('date').value]||{};F.forEach(f=>$(f).value=e[f]??'')}
+function render(){
+ const d=days(),unit=P[who][1],keys=Object.keys(d).sort(),wk=keys.filter(k=>d[k].w!=null);
+ buttons($('who'),Object.entries(P).map(([k,v])=>[k,v[0]]),who,v=>{who=v;shown=14;$('phmsg').textContent='';try{localStorage.setItem('who',v)}catch(e){}$('msg').textContent='';render();fill()});
+ buttons($('range'),[[7,'1 week'],[30,'1 month'],[90,'3 months'],[9999,'All']],range,v=>{range=v;render()});
+ const phk=keys.filter(k=>d[k].ph&&k<=local(new Date())).at(-1);
+ $('ph').value=phk?d[phk].ph:'';$('ph').disabled=!ready;$('phbox').hidden=!unit;
+ $('il').textContent='Intake'+(unit?' ('+unit+')':'');$('i').parentNode.hidden=!unit;
+ const last=wk.length?t(wk.at(-1)):0,now=avg(d,'w',last),prev=avg(d,'w',last-7),food=avg(d,'i',last);
+ $('avg').innerHTML=now==null?'–':now.toFixed(1)+' <small>kg, 7-day average</small>';
+ $('trend').textContent=!ready?'Loading your history…':now==null?'No weigh-ins yet. Log the first one below.':(prev==null?'No weigh-ins in the week before to compare.':`${now>=prev?'Up':'Down'} ${Math.abs(now-prev).toFixed(2)} kg on the previous 7 days.`)+` Last weigh-in ${nice(wk.at(-1))}.`;
+ const rate=unit&&now!=null&&prev!=null?+(now-prev).toFixed(2):0;
+ $('warn').textContent=rate>0.4?'⚠ Weight gain too fast cut daily intake':rate<-0.5?'⚠ Weight loss too fast increase daily intake':'';$('warn').hidden=!$('warn').textContent;
+ $('extra').textContent=unit&&food!=null?`Average intake ${Math.round(food)} ${unit} over the same week.`:'';
+ const change=(n,label)=>{const before=avg(d,'w',last-n);return now==null||before==null?`${label}: not enough data`:`${label}: ${now>before?'+':''}${(now-before).toFixed(2)} kg`};
+ $('chg').textContent=change(7,'1-week change')+'. '+change(30,'1-month change')+'.';
+ const pts=wk.filter(k=>t(k)>last-range);let svg='';
+ const phaseAt=k=>{const m=keys.filter(j=>j<=k&&d[j].ph).at(-1);return unit&&m?d[m].ph:''};
+ const sections=[];pts.forEach((k,j)=>{const ph=phaseAt(k);if(sections.at(-1)?.ph!==ph)sections.push({ph,ks:j?[pts[j-1]]:[]});sections.at(-1).ks.push(k)});
+ $('verdict').textContent='Each phase section is coloured by its change from start to end. Green: up on a bulk or down on a cut. Red: the opposite. Yellow: maintenance. Grey: deload, no phase or no change.';
+ if(pts.length){const a=t(pts[0]),ys=pts.map(k=>d[k].w),lo=Math.min(...ys)-.3,hi=Math.max(...ys)+.3,
+  x=k=>45+(last===a?.5:(t(k)-a)/(last-a))*545,y=v=>22+(hi-v)/(hi-lo)*188;
+  for(const v of [lo,(lo+hi)/2,hi])svg+=`<line x1="45" x2="590" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="0" y="${y(v)+4}" font-size="13" fill="var(--soft)">${v.toFixed(1)}</text>`;
+  svg+=pts.map(k=>`<circle cx="${x(k)}" cy="${y(d[k].w)}" r="2.5" fill="var(--soft)"/>`).join('');
+  for(const {ph,ks} of sections){const diff=+(avg(d,'w',t(ks.at(-1)))-avg(d,'w',t(ks[0]))).toFixed(2),x0=x(ks[0]);
+   const color=ph==='Maintenance'?'#d29b00':(ph==='Bulking'||ph==='Cutting')&&diff?((ph==='Bulking')===(diff>0)?'#1a9e47':'#d93a3a'):'var(--soft)';
+   svg+=`<polyline fill="none" stroke="${color}" stroke-width="3" points="${ks.map(k=>x(k)+','+y(avg(d,'w',t(k)))).join(' ')}"/><line x1="${x0}" x2="${x0}" y1="4" y2="210" stroke="var(--line)" stroke-dasharray="4"/>`;
+   if(x(ks.at(-1))-x0>80&&['Cutting','Bulking','Maintenance','Deload'].includes(ph))svg+=`<text x="${x0+4}" y="14" font-size="12" fill="var(--ink)">${ph}</text>`}
+  svg+=`<text x="45" y="234" font-size="13" fill="var(--soft)">${nice(pts[0])}</text><text x="590" y="234" text-anchor="end" font-size="13" fill="var(--soft)">${nice(pts.at(-1))}</text>`}
+ $('chart').innerHTML=svg;
+ const sundays=keys.filter(k=>d[k].w!=null||d[k].i!=null).map(k=>{const s=new Date(k);s.setUTCDate(s.getUTCDate()+(7-s.getUTCDay())%7);return s.toISOString().slice(0,10)}).filter(k=>k<=local(new Date()));
+ const all=[...new Set([...keys,...sundays])].sort().reverse();
+ const arrow=k=>{const a=document.createElement('b');if(new Date(k).getUTCDay()!==0)return a;
+  const cur=avg(d,'w',t(k)),before=avg(d,'w',t(k)-7);if(cur==null||before==null)return a;
+  const diff=+(cur-before).toFixed(2),ph=phaseAt(k);
+  a.textContent=(diff>0?'↑ ':diff<0?'↓ ':'→ ')+Math.abs(diff).toFixed(2);a.title=`Weekly average ${diff>0?'up':diff<0?'down':'unchanged'}${ph?' during '+ph:''}`;a.setAttribute('aria-label',a.title+' '+Math.abs(diff)+' kg');
+  a.style.color=ph==='Maintenance'?'#d29b00':(ph==='Bulking'||ph==='Cutting')&&diff?((ph==='Bulking')===(diff>0)?'#1a9e47':'#d93a3a'):'var(--soft)';return a};
+ $('list').replaceChildren(...all.slice(0,shown).map(k=>{const e=d[k]||{},b=document.createElement('button');b.className='row';
+  const l=document.createElement('span'),r=document.createElement('b');l.textContent=nice(k)+(e.n?': '+e.n:'');r.textContent=e.w!=null?e.w+' kg':'No weigh-in';r.style.textAlign='right';
+  if(unit&&e.i!=null){const food=document.createElement('small');food.textContent=e.i+' '+unit;food.style.cssText='display:block;font-weight:500;color:var(--soft)';r.append(food)}
+  const mark=arrow(k);b.append(l,mark,r);l.style.flex='1';
+  if(new Date(k).getUTCDay()===0){b.style.background=`color-mix(in srgb,${mark.style.color||'var(--soft)'} 20%,transparent)`;b.style.padding='10px 8px';
+   const week=keys.filter(j=>t(j)>t(k)-7&&t(j)<=t(k)&&d[j].i!=null);
+   if(unit&&week.length){const sum=document.createElement('small');sum.textContent=`Week avg ${Math.round(week.reduce((a,j)=>a+d[j].i,0)/week.length).toLocaleString()} ${unit} (${week.length} of 7 days)`;sum.style.cssText='display:block;font-weight:800';r.append(sum)}}b.onclick=()=>{$('date').value=k;fill();$('date').scrollIntoView({behavior:'smooth',block:'center'})};return b}));
+ $('more').hidden=all.length<=shown;
+}
+function celebrate(k){
+ const d=days(),m=Object.keys(d).sort().filter(j=>j<=k&&d[j].ph).at(-1),ph=P[who][1]&&m?d[m].ph:'',cur=avg(d,'w',t(k)),before=avg(d,'w',t(k)-7);
+ if(cur==null||before==null)return;
+ const diff=+(cur-before).toFixed(2),directed=ph==='Bulking'||ph==='Cutting',met=(ph==='Bulking')===(diff>0);
+ const color=ph==='Maintenance'?'#d29b00':directed&&diff?(met?'#1a9e47':'#d93a3a'):null;
+ if(!color)return;
+ $('msg').textContent+=` Weekly average ${diff>0?'up':diff<0?'down':'unchanged'} ${Math.abs(diff)} kg: ${ph==='Maintenance'?'maintenance week':met?'on track for your phase':'not meeting your phase'}.`;
+ if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+ for(let n=0;n<90;n++){const c=document.createElement('i');
+  c.style.cssText=`position:fixed;top:-12px;left:${Math.random()*100}vw;width:8px;height:14px;background:${color};opacity:${.6+Math.random()*.4};pointer-events:none;z-index:9`;
+  document.body.append(c);
+  c.animate([{transform:'none'},{transform:`translate(${Math.random()*160-80}px,105vh) rotate(${Math.random()*900-450}deg)`}],{duration:1600+Math.random()*1400,delay:Math.random()*300,easing:'ease-in',fill:'forwards'}).onfinish=()=>c.remove()}
+}
+$('more').onclick=()=>{shown+=30;render()};
+$('ph').onchange=async()=>{
+ const v=$('ph').value,p=who,k=local(new Date()),id=p+'_'+k.slice(0,7),all={...(docs[id]?.days||{})};
+ all[k]={...all[k],ph:v};$('ph').disabled=true;
+ try{await db.doc('logs/'+id).set({p,days:all});docs[id]={p,days:all};$('msg').textContent='';render();alertPh(`${P[p][0]} is now on ${v}.`)}
+ catch(err){render();alertPh('Phase not saved. Check your connection and edit access.')}
+};
+function alertPh(text){$('phmsg').textContent=text}
+$('date').value=local(new Date());$('date').onchange=fill;
+$('save').onclick=async()=>{
+ const k=$('date').value;if(!k)return $('msg').textContent='Choose a date first.';
+ const id=who+'_'+k.slice(0,7),all={...(docs[id]?.days||{})},e={...all[k]};
+ F.forEach(f=>{const v=$(f).value.trim();if(v==='')delete e[f];else e[f]=f==='n'?v:+v});
+ if(Object.keys(e).length)all[k]=e;else delete all[k];
+ $('save').disabled=true;
+ try{await db.doc('logs/'+id).set({p:who,days:all});docs[id]={p:who,days:all};$('msg').textContent=`Saved ${nice(k)} for ${P[who][0]}.`;render();celebrate(k)}
+ catch(err){$('msg').textContent='Not saved. Check your connection and that you have edit access, then try again.'}
+ $('save').disabled=false};
+render();
+(async()=>{
+ db=await window.claude?.use('db');
+ const fail=()=>$('trend').textContent='Could not load history. Open this page from its claude.ai link while signed in.';
+ if(!db)return fail();
+ db.collection('logs').onSnapshot(q=>{if(q.metadata.fromCache)return;docs=Object.fromEntries(q.docs.map(x=>[x.id,x.data()]));const first=!ready;ready=true;$('save').disabled=false;render();if(first)fill()},fail);
+})();
+</script></body></html>
